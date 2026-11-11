@@ -1,0 +1,78 @@
+{
+  "name": "agentsync",
+  "displayName": "AgentSync",
+  "description": "Collect, back up, and restore local AI skills and rules through a private GitHub repository.",
+  "version": "0.3.0",
+  "publisher": "agentsync-local",
+  "license": "MIT",
+  "engines": { "vscode": "^1.100.0" },
+  "categories": ["Other"],
+  "main": "./out/src/extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
+  "activationEvents": ["onStartupFinished"],
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "npm run compile && node out/test/core.test.js && node out/test/oauth.test.js",
+    "test:host": "npm run compile && node test/run-host.cjs",
+    "package": "npm run compile && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.100.0",
+    "@vscode/vsce": "^3.7.0",
+    "typescript": "^5.9.0"
+  },
+  "contributes": {
+    "viewsContainers": { "activitybar": [{ "id": "agentsync", "title": "AgentSync", "icon": "resources/agentsync.svg" }] },
+    "views": { "agentsync": [{ "id": "agentsync.dashboard", "name": "Workspace", "type": "webview" }, { "id": "agentsync.library", "name": "File explorer", "visibility": "collapsed" }] },
+    "commands": [
+      { "command": "agentsync.openDashboard", "title": "AgentSync: Open Workspace", "icon": "$(open-preview)" },
+      { "command": "agentsync.scan", "title": "AgentSync: Scan Local Machine", "icon": "$(refresh)" },
+      { "command": "agentsync.import", "title": "AgentSync: Import Local Configurations" },
+      { "command": "agentsync.importFiles", "title": "AgentSync: Import File or Folder" },
+      { "command": "agentsync.addDirectory", "title": "AgentSync: Add Scan Directory" },
+      { "command": "agentsync.connect", "title": "AgentSync: Connect GitHub" },
+      { "command": "agentsync.repository", "title": "AgentSync: Select or Create Private Repository" },
+      { "command": "agentsync.push", "title": "AgentSync: Push Collection" },
+      { "command": "agentsync.pull", "title": "AgentSync: Pull Collection" },
+      { "command": "agentsync.sync", "title": "AgentSync: Sync All" },
+      { "command": "agentsync.restore", "title": "AgentSync: Restore All" },
+      { "command": "agentsync.install", "title": "AgentSync: Install to All Supported Agents" },
+      { "command": "agentsync.installCodex", "title": "AgentSync: Install to Codex" },
+      { "command": "agentsync.installAntigravity", "title": "AgentSync: Install to Antigravity" },
+      { "command": "agentsync.addAccount", "title": "AgentSync: Add or Import Account" },
+      { "command": "agentsync.signIn", "title": "AgentSync: Verify Provider Account" },
+      { "command": "agentsync.configureGoogle", "title": "AgentSync: Configure Google Sign-in" },
+      { "command": "agentsync.openProvider", "title": "AgentSync: Open Provider App" },
+      { "command": "agentsync.unlinkIdentity", "title": "AgentSync: Forget Verified Identity" },
+      { "command": "agentsync.mergeInstructions", "title": "AgentSync: Merge AGENTS.md and GEMINI.md" },
+      { "command": "agentsync.syncAccount", "title": "AgentSync: Scan and Import Account Files" },
+      { "command": "agentsync.importMemories", "title": "AgentSync: Import Reviewed Memory Text" },
+      { "command": "agentsync.switchGithub", "title": "AgentSync: Switch GitHub Account" },
+      { "command": "agentsync.renameAccount", "title": "AgentSync: Rename Account Source" },
+      { "command": "agentsync.removeAccount", "title": "AgentSync: Remove Account Source" },
+      { "command": "agentsync.accountFolders", "title": "AgentSync: Choose Account Source Folders" },
+      { "command": "agentsync.openItem", "title": "AgentSync: Open Collection File" },
+      { "command": "agentsync.toggleItem", "title": "AgentSync: Enable or Disable Collection Item" },
+      { "command": "agentsync.account", "title": "AgentSync: Manage Account" },
+      { "command": "agentsync.item", "title": "AgentSync: Manage Collection Item" },
+      { "command": "agentsync.openLibrary", "title": "AgentSync: Open Library" },
+      { "command": "agentsync.settings", "title": "AgentSync: Open Settings" },
+      { "command": "agentsync.export", "title": "AgentSync: Export Portable Collection" }
+    ],
+    "menus": { "view/title": [{ "command": "agentsync.scan", "when": "view == agentsync.library", "group": "navigation" }, { "command": "agentsync.openDashboard", "when": "view == agentsync.dashboard", "group": "navigation" }] },
+    "configuration": {
+      "title": "AgentSync",
+      "properties": {
+        "agentsync.extraDirectories": { "type": "array", "items": { "type": "string" }, "default": [], "scope": "application", "description": "Additional skill roots or agent configuration directories. Never whole home folders." },
+        "agentsync.codexHome": { "type": "string", "default": "", "scope": "application", "description": "Codex configuration home. Empty uses CODEX_HOME or ~/.codex." },
+        "agentsync.codexSkillsPath": { "type": "string", "default": "", "scope": "application", "description": "Codex skill install directory. Empty uses ~/.agents/skills." },
+        "agentsync.antigravityHome": { "type": "string", "default": "", "scope": "application", "description": "Antigravity configuration root. Empty uses ~/.gemini/config." },
+        "agentsync.autoSync": { "type": "boolean", "default": false, "scope": "application", "description": "Watch library and remembered import sources. Changes prompt for upload approval; never upload unattended." },
+        "agentsync.autoSyncDelay": { "type": "number", "minimum": 2, "default": 10, "scope": "application", "description": "Seconds to debounce automatic sync notifications." },
+        "agentsync.installAfterSync": { "type": "boolean", "default": true, "scope": "application", "description": "Update managed installations after Sync All." }
+      }
+    }
+  }
+}

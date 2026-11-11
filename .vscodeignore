@@ -1,0 +1,12 @@
+src/**
+test/**
+.vscode/**
+node_modules/**
+out/test/**
+out/**/*.map
+tsconfig.json
+package-lock.json
+.gitignore
+*.vsix
+.npm-cache/**
+.test-host/**
