@@ -41,6 +41,7 @@
       { "command": "agentsync.install", "title": "AgentSync: Install to All Supported Agents" },
       { "command": "agentsync.installCodex", "title": "AgentSync: Install to Codex" },
       { "command": "agentsync.installAntigravity", "title": "AgentSync: Install to Antigravity" },
+      { "command": "agentsync.installClaude", "title": "AgentSync: Install to Claude" },
       { "command": "agentsync.addAccount", "title": "AgentSync: Add or Import Account" },
       { "command": "agentsync.signIn", "title": "AgentSync: Verify Provider Account" },
       { "command": "agentsync.configureGoogle", "title": "AgentSync: Configure Google Sign-in" },
@@ -69,6 +70,7 @@
         "agentsync.codexHome": { "type": "string", "default": "", "scope": "application", "description": "Codex configuration home. Empty uses CODEX_HOME or ~/.codex." },
         "agentsync.codexSkillsPath": { "type": "string", "default": "", "scope": "application", "description": "Codex skill install directory. Empty uses ~/.agents/skills." },
         "agentsync.antigravityHome": { "type": "string", "default": "", "scope": "application", "description": "Antigravity configuration root. Empty uses ~/.gemini/config." },
+        "agentsync.claudeHome": { "type": "string", "default": "", "scope": "application", "description": "Claude configuration root. Empty uses ~/.claude." },
         "agentsync.autoSync": { "type": "boolean", "default": false, "scope": "application", "description": "Watch library and remembered import sources. Changes prompt for upload approval; never upload unattended." },
         "agentsync.autoSyncDelay": { "type": "number", "minimum": 2, "default": 10, "scope": "application", "description": "Seconds to debounce automatic sync notifications." },
         "agentsync.installAfterSync": { "type": "boolean", "default": true, "scope": "application", "description": "Update managed installations after Sync All." }

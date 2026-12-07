@@ -4,19 +4,19 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Account, Bundle, Candidate, Item, Origin, Provider, Resolution, Resolve } from './model';
-import { atomicJson, digest, exists, noLinks, readFiles, writeFiles } from './files';
+import { atomicJson, digest, exists, noLinks, readFiles, removePath, writeFiles } from './files';
 import { Library, fromCandidate, portable, renameSkill, validateBundle } from './library';
 import { scan } from './scanner';
 import { GitHub, githubRequest } from './github';
 import { mergeRemote, synchronize } from './sync';
-import { InstallPaths, InstallRecord, installBundle, readInstallation, targetPath } from './installer';
+import { InstallPaths, InstallRecord, activeAntigravityPluginSkills, cleanupInstructionDuplicates, cleanupRemovedClones, cleanupSkillDuplicates, installBundle, installMergedConfig, isMergedTargetItem, readInstallation, targetPath } from './installer';
 import { accountLimitation, addAccount } from './accounts';
 import { Sidebar } from './tree';
 import { Activity, Dashboard } from './dashboard';
-import { DashboardMessage, discoveryId, parseDashboardMessage } from './dashboard-model';
+import { DashboardMessage, candidateId, parseDashboardMessage } from './dashboard-model';
 import { accountInput, candidatesForAccount, providerDetails, verifiedAccount } from './providers';
 import { googleClient, oauthSignIn } from './oauth';
-import { mergeableInstruction, mergeInstructions } from './instructions';
+import { isExcludedRule, mergeableInstruction, mergeInstructions } from './instructions';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const storage = context.globalStorageUri.fsPath;
@@ -36,8 +36,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const accounts = (): Account[] => state.get<Account[]>('accounts', []);
   const origins = (): Origin[] => state.get<Origin[]>('origins', []);
   const resolvePath = (value: string): string => path.resolve(value.startsWith('~') ? path.join(os.homedir(), value.slice(1)) : value);
-  const paths = (): InstallPaths => ({ home: os.homedir(), codexHome: resolvePath(config().get<string>('codexHome') || process.env.CODEX_HOME || path.join(os.homedir(), '.codex')), codexSkills: resolvePath(config().get<string>('codexSkillsPath') || path.join(os.homedir(), '.agents', 'skills')), antigravityHome: resolvePath(config().get<string>('antigravityHome') || path.join(os.homedir(), '.gemini', 'config')) });
-  const extensions = (): string[] => ['openai.chatgpt', 'google.google-antigravity'].map(id => {
+  const paths = (): InstallPaths => ({ home: os.homedir(), codexHome: resolvePath(config().get<string>('codexHome') || process.env.CODEX_HOME || path.join(os.homedir(), '.codex')), codexSkills: resolvePath(config().get<string>('codexSkillsPath') || path.join(os.homedir(), '.agents', 'skills')), antigravityHome: resolvePath(config().get<string>('antigravityHome') || path.join(os.homedir(), '.gemini', 'config')), claudeHome: resolvePath(config().get<string>('claudeHome') || path.join(os.homedir(), '.claude')) });
+  const extensions = (): string[] => ['openai.chatgpt', 'google.google-antigravity', 'anthropic.claude-code'].map(id => {
     const extension = vscode.extensions.getExtension(id); return `${id}: ${extension ? extension.packageJSON.version as string : 'not installed in this host'}`;
   });
   const sidebar = new Sidebar(() => ({ items: library.manifest.items, discovered, accounts: accounts(), repository: state.get<string>('repository'), github: githubLabel, status, lastSync: state.get<string>('lastSync'), extensions: extensions() }));
@@ -60,7 +60,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(path.join(root, 'existing', file)), vscode.Uri.file(path.join(root, 'incoming', file)), `${existing.item.name}: existing ↔ imported`);
     }
     while (true) {
-      const choice = await vscode.window.showQuickPick(['Compare files', 'Keep existing', 'Use imported', 'Keep both', 'Manually merge', 'Cancel'], { title: `Conflict: ${existing.item.name}`, placeHolder: `Existing: ${existing.item.provider}, ${existing.item.enabled ? 'enabled' : 'disabled'} · Imported: ${incoming.item.provider}, ${incoming.item.enabled ? 'enabled' : 'disabled'}` });
+      const noBoth = ['skills', 'mcp', 'settings', 'instructions'].includes(existing.item.kind);
+      const options = noBoth
+        ? ['Compare files', 'Keep existing', 'Use imported', 'Manually merge', 'Cancel']
+        : ['Compare files', 'Keep existing', 'Use imported', 'Keep both', 'Manually merge', 'Cancel'];
+      const placeHolder = noBoth
+        ? `Existing: ${existing.item.provider} · Imported: ${incoming.item.provider} — one canonical item syncs to all compatible agents & accounts`
+        : `Existing: ${existing.item.provider}, ${existing.item.enabled ? 'enabled' : 'disabled'} · Imported: ${incoming.item.provider}, ${incoming.item.enabled ? 'enabled' : 'disabled'}`;
+      const choice = await vscode.window.showQuickPick(options, { title: `Conflict: ${existing.item.name}`, placeHolder });
       if (choice === 'Compare files') { await compare(); continue; }
       if (choice === 'Keep existing') return 'existing';
       if (choice === 'Use imported') return 'incoming';
@@ -112,15 +119,34 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   async function scanLocal(): Promise<number> {
     const p = paths();
-    const result = await scan({ home: p.home, workspaces: (vscode.workspace.workspaceFolders || []).filter(w => w.uri.scheme === 'file').map(w => w.uri.fsPath), codexHome: p.codexHome, antigravityHome: p.antigravityHome, extra: [...config().get<string[]>('extraDirectories', []), ...accounts().flatMap(a => a.directories || [])].map(resolvePath) });
+    const result = await scan({ home: p.home, workspaces: (vscode.workspace.workspaceFolders || []).filter(w => w.uri.scheme === 'file').map(w => w.uri.fsPath), codexHome: p.codexHome, antigravityHome: p.antigravityHome, claudeHome: p.claudeHome, extra: [...config().get<string[]>('extraDirectories', []), ...accounts().flatMap(a => a.directories || [])].map(resolvePath) });
     discovered = result.items; sidebar.refresh();
     const known = accounts();
-    for (const provider of ['codex', 'antigravity'] as const) if (discovered.some(c => c.provider === provider) && !known.some(a => a.id === `local-${provider}`)) known.push({ id: `local-${provider}`, provider, label: `Local ${provider} files (account unknown)`, status: 'local', itemIds: [] });
+    for (const provider of ['codex', 'antigravity', 'claude'] as const) if (discovered.some(c => c.provider === provider) && !known.some(a => a.id === `local-${provider}`)) known.push({ id: `local-${provider}`, provider, label: `Local ${provider} files (account unknown)`, status: 'local', itemIds: [] });
     await state.update('accounts', known);
     for (const warning of result.warnings) output.appendLine(warning);
     if (result.warnings.length) void vscode.window.showWarningMessage(`Scan found ${discovered.length} items and ${result.warnings.length} skipped paths. See AgentSync output.`, 'Show output').then(v => { if (v) output.show(); });
     status = `Found ${discovered.length} local configurations`; sidebar.refresh();
     return discovered.length;
+  }
+  async function consolidateLibrary(): Promise<string[]> {
+    const removedClones = await library.deduplicateSkills(resolve);
+    const consolidated = await library.consolidateInstructions();
+    const removedIds = [...removedClones, ...consolidated.flatMap(c => c.removedIds)];
+    if (removedIds.length) {
+      await state.update('removed', [...new Set([...state.get<string[]>('removed', []), ...removedIds])]);
+      await state.update('origins', origins().filter(o => !removedIds.includes(o.itemId)));
+      await state.update('installations', state.get<InstallRecord[]>('installations', []).filter(r => !removedIds.includes(r.itemId)));
+      const replaceMap = new Map<string, string>();
+      for (const { merged, removedIds: instRemoved } of consolidated) {
+        for (const oldId of instRemoved) replaceMap.set(oldId, merged.id);
+      }
+      await state.update('accounts', accounts().map(a => ({
+        ...a,
+        itemIds: [...new Set(a.itemIds.map(id => replaceMap.get(id) ?? id).filter(id => !removedClones.includes(id)))]
+      })));
+    }
+    return removedClones;
   }
   async function importCandidates(candidates: Candidate[], account?: Account, reviewedMemory?: Buffer): Promise<void> {
     await library.refresh();
@@ -128,7 +154,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     let count = 0;
     for (const candidate of candidates) {
       try {
-        const bundle = await fromCandidate(candidate, account?.id);
+        const bundle = await fromCandidate(candidate, account?.id, paths().home);
         if (candidate.kind === 'memories' && (!reviewedMemory || !reviewedMemory.equals([...bundle.files.values()][0]))) throw new Error('Memory text changed during review. Save it and import again.');
         const sourceHash = bundle.item.hash;
         let decision: Resolution | undefined;
@@ -136,18 +162,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (!imported) break;
         if (decision !== 'existing' && candidate.kind !== 'memories') {
           const origin = { itemId: imported.id, candidate, hash: sourceHash, account: account?.id };
-          const index = remembered.findIndex(o => o.candidate.path === candidate.path && o.account === account?.id);
+          const index = remembered.findIndex(o => o.candidate.path === candidate.path && o.candidate.subkey === candidate.subkey && o.account === account?.id);
           if (index >= 0) remembered[index] = origin; else remembered.push(origin);
           await state.update('origins', remembered);
         }
-        if (account && decision !== 'existing') {
+        if (account) {
           if (account.status !== 'local') account.status = 'imported';
-          account.lastImportedAt = new Date().toISOString(); account.itemIds = [...new Set([...account.itemIds, imported.id])];
+          account.lastImportedAt = new Date().toISOString();
+          account.itemIds = [...new Set([...account.itemIds, imported.id])];
           await state.update('accounts', accounts().map(a => a.id === account.id ? account : a));
         }
         if (decision !== 'existing') count++;
       } catch (e) { lastError = `Import skipped ${candidate.name}: ${e instanceof Error ? e.message : String(e)}`; output.appendLine(`${candidate.path}: ${String(e)}`); void vscode.window.showErrorMessage(lastError); }
     }
+    await consolidateLibrary();
     status = `Imported ${count} items`; sidebar.refresh();
   }
   async function selectImports(account?: Account): Promise<void> {
@@ -163,7 +191,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!selected) return;
     const candidates: Candidate[] = [];
     for (const uri of selected) {
-      if (method.startsWith('Skill')) {
+      if (method.startsWith('Skill') || ['mcp_config.json', 'config.toml'].includes(path.basename(uri.fsPath).toLowerCase())) {
         const result = await scan({ home: path.join(storage, 'unused-scan-home'), workspaces: [], codexHome: path.join(storage, 'unused-codex'), antigravityHome: path.join(storage, 'unused-gemini'), extra: [uri.fsPath] });
         for (const warning of result.warnings) output.appendLine(warning);
         candidates.push(...result.items.map(c => ({ ...c, provider: account?.provider || c.provider })));
@@ -194,7 +222,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     for (const origin of remembered) {
       if (!library.manifest.items.some(i => i.id === origin.itemId)) continue;
       if (!await exists(origin.candidate.path)) { output.appendLine(`Source missing; canonical copy retained: ${origin.candidate.path}`); continue; }
-      const bundle = await fromCandidate(origin.candidate, origin.account);
+      const bundle = await fromCandidate(origin.candidate, origin.account, paths().home);
       if (bundle.item.hash === origin.hash) continue;
       const sourceHash = bundle.item.hash;
       bundle.item.id = origin.itemId;
@@ -212,7 +240,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const installed = await readInstallation(item, record);
       if (!installed) { output.appendLine(`Managed installation missing; canonical copy retained: ${record.target}`); continue; }
       if (installed.changed && installed.bundle.item.hash !== item.hash) {
-        if (!await library.import(installed.bundle, resolve)) throw new Error('Installed configuration import cancelled; no upload performed.');
+        if (item.format === 'shared-instructions' && item.hash === record.hash) {
+          await library.import({ ...installed.bundle, item: { ...installed.bundle.item, id: item.id, name: item.name, format: 'shared-instructions', provider: item.provider, compatible: item.compatible } }, async () => 'incoming', true);
+        } else if (!await library.import(installed.bundle, resolve)) {
+          throw new Error('Installed configuration import cancelled; no upload performed.');
+        }
+      }
+    }
+    // Compare & merge any local non-excluded rule/instruction files on disk into the shared library copy.
+    const p = paths();
+    const localScan = await scan({ home: p.home, workspaces: (vscode.workspace.workspaceFolders || []).filter(w => w.uri.scheme === 'file').map(w => w.uri.fsPath), codexHome: p.codexHome, antigravityHome: p.antigravityHome, claudeHome: p.claudeHome });
+    for (const c of localScan.items) {
+      if (!mergeableInstruction({ id: c.name, name: c.name, kind: c.kind, format: c.format, provider: c.provider, accounts: [], importedAt: '', modifiedAt: '', hash: '', compatible: c.compatible, enabled: true, scope: c.scope, files: [path.basename(c.path)], executable: [] })) continue;
+      const bundle = await fromCandidate(c, undefined, p.home);
+      const text = [...bundle.files.values()][0].toString('utf8');
+      if (isExcludedRule(c.path, text)) continue;
+      const hasSameScope = library.manifest.items.some(i => mergeableInstruction(i) && (i.scope === 'project') === (bundle.item.scope === 'project'));
+      if (hasSameScope && !library.manifest.items.some(i => i.hash === bundle.item.hash)) {
+        await library.import(bundle, async () => 'incoming', true);
       }
     }
   }
@@ -231,6 +276,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const bundles = await library.refresh();
     const records = state.get<InstallRecord[]>('installations', []);
     const p = paths();
+    const installBackupRoot = path.join(storage, 'backups', 'installations');
     const projectItems = bundles.some(b => b.item.scope === 'project' && b.item.enabled);
     if (projectItems && !onlyManaged) {
       const folder = await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Install project configurations into which workspace? Cancel skips project items.' });
@@ -241,7 +287,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     for (const provider of targets) for (const bundle of bundles) {
       if (onlyManaged) {
         const destinations = records.filter(r => r.provider === provider && (bundle.item.scope === 'project' ? !!r.workspace : !r.workspace));
-        for (const workspace of new Set(destinations.map(r => r.workspace))) {
+        const workspaces = new Set(destinations.map(r => r.workspace));
+        if (bundle.item.scope !== 'project' && !workspaces.size && isMergedTargetItem(bundle.item) && records.some(r => r.provider === provider && !r.workspace)) {
+          workspaces.add(undefined);
+        }
+        for (const workspace of workspaces) {
           const target = targetPath(bundle, provider, { ...p, workspace });
           if (target) plans.push({ bundle, target, provider, workspace });
         }
@@ -250,9 +300,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (target) plans.push({ bundle, target, provider, workspace: bundle.item.scope === 'project' ? p.workspace : undefined }); else if (bundle.item.enabled) { skipped++; output.appendLine(`${provider}: skipped ${bundle.item.name} (${bundle.item.format}, ${bundle.item.scope}); use portable export/manual installation.`); }
       }
     }
+
+    const mergedGroups = new Map<string, { bundles: Bundle[]; target: string; provider: Provider; workspace?: string }>();
+    const regularPlans: typeof plans = [];
+    for (const plan of plans) {
+      if (isMergedTargetItem(plan.bundle.item)) {
+        const key = `${plan.provider}:${plan.target.toLowerCase()}`;
+        const group = mergedGroups.get(key) || { bundles: [], target: plan.target, provider: plan.provider, workspace: plan.workspace };
+        if (!group.bundles.some(b => b.item.id === plan.bundle.item.id)) group.bundles.push(plan.bundle);
+        mergedGroups.set(key, group);
+      } else {
+        regularPlans.push(plan);
+      }
+    }
+
     const selected: typeof plans = [];
-    for (const target of new Set(plans.map(p => p.target.toLowerCase()))) {
-      const matches = plans.filter(p => p.target.toLowerCase() === target);
+    for (const target of new Set(regularPlans.map(p => p.target.toLowerCase()))) {
+      const matches = regularPlans.filter(p => p.target.toLowerCase() === target);
       const unique = matches.filter((p, i) => matches.findIndex(q => q.bundle.item.id === p.bundle.item.id) === i);
       if (unique.length === 1) selected.push(unique[0]);
       else {
@@ -260,13 +324,70 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (pick) selected.push(pick.plan);
       }
     }
-    if (!onlyManaged && selected.length && await vscode.window.showWarningMessage(`Install ${selected.length} configurations into local agent directories? Review skills and command rules before enabling them in an agent. Existing differing unmanaged files require separate approval.`, { modal: true }, 'Install') !== 'Install') return;
+    const totalToInstall = selected.length + [...mergedGroups.values()].reduce((sum, g) => sum + g.bundles.length, 0);
+    if (!onlyManaged && totalToInstall && await vscode.window.showWarningMessage(`Install ${totalToInstall} configurations into local agent directories? Review skills and command rules before enabling them in an agent. Existing differing unmanaged files require separate approval.`, { modal: true }, 'Install') !== 'Install') return;
+
     let installed = 0;
+    const approveOverwrite = async (target: string, reason: string): Promise<boolean> =>
+      await vscode.window.showWarningMessage(`${reason}\n${target}\nBack up and replace this configuration?`, { modal: true }, 'Back up and replace') === 'Back up and replace';
+
+    for (const group of mergedGroups.values()) {
+      const nextRecords = await installMergedConfig({
+        bundles: group.bundles,
+        provider: group.provider,
+        target: group.target,
+        home: p.home,
+        backupRoot: installBackupRoot,
+        records,
+        approve: approveOverwrite
+      });
+      if (nextRecords) {
+        const filtered = records.filter(r => !(r.target.toLowerCase() === group.target.toLowerCase() && r.provider === group.provider));
+        records.length = 0;
+        records.push(...filtered, ...nextRecords.map(r => ({ ...r, workspace: group.workspace })));
+        await state.update('installations', records);
+        installed += nextRecords.length;
+      }
+    }
+
+    const pluginSkillCache = new Map<string, Set<string>>();
     for (const plan of selected) {
+      const project = plan.bundle.item.scope === 'project';
+      if (plan.provider === 'antigravity' && plan.bundle.item.kind === 'skills') {
+        const cacheKey = `${project ? plan.workspace || '' : 'global'}`;
+        let pluginSkills = pluginSkillCache.get(cacheKey);
+        if (!pluginSkills) {
+          pluginSkills = await activeAntigravityPluginSkills({ ...p, workspace: plan.workspace }, project);
+          pluginSkillCache.set(cacheKey, pluginSkills);
+        }
+        if (pluginSkills.has(plan.bundle.item.id)) {
+          await removePath(plan.target, installBackupRoot);
+          output.appendLine(`antigravity: skipped ${plan.bundle.item.name} (already provided by active plugin)`);
+          continue;
+        }
+      }
+
       const record = records.find(r => r.target === plan.target);
-      const result = await installBundle({ ...plan, backupRoot: path.join(storage, 'backups', 'installations'), record, approve: async (target, reason) => await vscode.window.showWarningMessage(`${reason}\n${target}\nBack up and replace this configuration?`, { modal: true }, 'Back up and replace') === 'Back up and replace' });
+      const result = await installBundle({ ...plan, backupRoot: installBackupRoot, record, approve: approveOverwrite });
       if (result) {
-        for (const destination of plans.filter(p => p.target === plan.target && p.bundle.item.id === plan.bundle.item.id)) {
+        if (plan.bundle.item.kind === 'skills') {
+          await cleanupSkillDuplicates(plan.bundle.item.id, plan.provider, project, { ...p, workspace: plan.workspace }, plan.target, installBackupRoot);
+        } else if (plan.bundle.item.format === 'shared-instructions') {
+          await cleanupInstructionDuplicates(plan.bundle, plan.provider, { ...p, workspace: plan.workspace }, plan.target, installBackupRoot);
+        }
+        const remembered = origins();
+        const targetLower = path.resolve(plan.target).toLowerCase();
+        let originUpdated = false;
+        for (const o of remembered) {
+          if (!o.candidate.subkey && path.resolve(o.candidate.path).toLowerCase() === targetLower) {
+            o.hash = plan.bundle.item.hash;
+            o.itemId = plan.bundle.item.id;
+            originUpdated = true;
+          }
+        }
+        if (originUpdated) await state.update('origins', remembered);
+
+        for (const destination of plans.filter(pl => pl.target === plan.target && pl.bundle.item.id === plan.bundle.item.id)) {
           const saved = { ...result, provider: destination.provider, workspace: destination.workspace };
           const index = records.findIndex(r => r.target === result.target && r.provider === destination.provider);
           if (index >= 0) records[index] = saved; else records.push(saved);
@@ -274,12 +395,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         await state.update('installations', records); installed++;
       }
     }
+    const archivedClones = state.get<string[]>('removed', []).filter(id => /^.+-[0-9a-f]{8}$/.test(id));
+    if (archivedClones.length) await cleanupRemovedClones(archivedClones, p, installBackupRoot);
     status = `Installed ${installed}; skipped ${skipped}`; output.appendLine(status); sidebar.refresh();
     void vscode.window.showInformationMessage(`${status}. Disabled/export-only items and provider formats are preserved in the library. Restart agents if changes do not appear.`);
   }
   async function push(syncAll: boolean): Promise<void> {
     await library.refresh();
     if (syncAll) await refreshOrigins();
+    await consolidateLibrary();
     const selected = await remote(); if (!selected) return;
     const result = await synchronize({ library, github: selected.github, repository: selected.name, resolve, removed: state.get<string[]>('removed', []), approve: async bundles => {
       const count = bundles.reduce((sum, b) => sum + b.files.size, 0);
@@ -291,7 +415,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (result.uploaded) {
       await state.update('lastSync', new Date().toISOString()); await state.update('removed', []);
       status = `Synced ${result.sha.slice(0, 7)}`;
-      if (syncAll && config().get<boolean>('installAfterSync', true)) await install(['codex', 'antigravity'], true);
+      if (syncAll && config().get<boolean>('installAfterSync', true)) await install(['codex', 'antigravity', 'claude'], true);
     } else status = 'Upload cancelled; local changes kept';
     sidebar.refresh();
   }
@@ -299,6 +423,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const selected = await remote(); if (!selected) return false;
     await library.refresh(); const snapshot = await selected.github.read(selected.name);
     await mergeRemote(library, snapshot, resolve, state.get<string[]>('removed', []));
+    await consolidateLibrary();
     await state.update('lastSync', new Date().toISOString()); status = `Pulled ${snapshot.sha.slice(0, 7)}`; sidebar.refresh(); return true;
   }
   async function openProvider(account: Account): Promise<void> {
@@ -348,9 +473,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await state.update('accounts', accounts().map(a => a.id === account.id ? { ...a, identity: undefined } : a)); status = 'Identity link removed; import source retained';
   }
   async function mergeInstructionItems(): Promise<void> {
-    const items = library.manifest.items.filter(mergeableInstruction);
+    const items = library.manifest.items.filter(item => mergeableInstruction(item));
     if (items.length < 2) { void vscode.window.showInformationMessage('Import at least two AGENTS.md / GEMINI.md instruction files first. Original files stay untouched.'); return; }
-    const selection = await vscode.window.showQuickPick(items.map(item => ({ label: `${item.files[0]}: ${item.name}`, description: `${item.scope} / ${item.provider}`, item })), { canPickMany: true, title: 'Merge instructions while keeping both originals', placeHolder: 'Choose at least two items with the same scope. Review unrelated project rules separately.' });
+    const selection = await vscode.window.showQuickPick(items.map(item => ({ label: `${item.files[0]}: ${item.name}`, description: `${item.scope} / ${item.provider}`, item })), { canPickMany: true, title: 'Merge AGENTS.md and GEMINI.md into one shared instruction file', placeHolder: 'Choose at least two items with the same scope. Old separate items will be replaced.' });
     if (!selection?.length) return;
     const bundles: Bundle[] = [];
     for (const { item } of selection) bundles.push(await library.bundle(item, true));
@@ -358,11 +483,33 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const preview = path.join(storage, 'conflicts', randomUUID(), 'AGENTS.md');
     await writeFiles(path.dirname(preview), merged.files);
     await vscode.window.showTextDocument(vscode.Uri.file(preview));
-    if (await vscode.window.showInformationMessage('The preview retains the full text of each distinct source. Create a disabled shared copy for review? Both source items and original files remain unchanged. Contradictory rules are not resolved automatically.', 'Create shared copy', 'Cancel') !== 'Create shared copy') return;
+    if (await vscode.window.showInformationMessage('Review the merged instructions. Replace the old separate AGENTS.md / GEMINI.md library items with this single shared copy?', 'Merge & replace originals', 'Cancel') !== 'Merge & replace originals') return;
+    const previewDoc = vscode.workspace.textDocuments.find(d => d.uri.fsPath === preview);
+    if (previewDoc?.isDirty) await previewDoc.save();
     const previewContent = await readFiles(preview);
-    if (vscode.workspace.textDocuments.some(d => d.uri.fsPath === preview && d.isDirty) || !previewContent.files.get('AGENTS.md')!.equals(merged.files.get('AGENTS.md')!)) throw new Error('The preview was edited. Your preview is retained; create an unchanged shared copy first, then edit its canonical file.');
-    const item = await library.import(merged, resolve);
-    if (item) { status = 'Shared instructions created (disabled for review); originals retained'; await openItem(item); }
+    const finalBytes = previewContent.files.get('AGENTS.md')!;
+    if (!finalBytes.equals(merged.files.get('AGENTS.md')!)) {
+      merged.files = new Map([['AGENTS.md', finalBytes]]);
+      merged.item = { ...merged.item, hash: digest(merged.files), modifiedAt: new Date().toISOString() };
+    }
+    const item = await library.import(merged, async () => 'incoming', true);
+    if (item) {
+      const removedIds: string[] = [];
+      for (const { item: old } of selection) {
+        if (old.id !== item.id && library.manifest.items.some(i => i.id === old.id)) {
+          await library.remove(old);
+          removedIds.push(old.id);
+        }
+      }
+      if (removedIds.length) {
+        await state.update('removed', [...new Set([...state.get<string[]>('removed', []), ...removedIds])]);
+        await state.update('origins', origins().filter(o => !removedIds.includes(o.itemId)));
+        await state.update('accounts', accounts().map(a => ({ ...a, itemIds: [...new Set(a.itemIds.map(id => removedIds.includes(id) ? item.id : id))] })));
+      }
+      await consolidateLibrary();
+      status = 'Merged AGENTS.md and GEMINI.md into one shared instruction item';
+      await openItem(item);
+    }
   }
   async function chooseAccount(argument?: unknown): Promise<Account | undefined> {
     const id = typeof argument === 'string' ? argument : (argument as Account | undefined)?.id;
@@ -396,7 +543,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await state.update('accounts', accounts().map(a => a.id === account.id ? { ...a, directories } : a)); await scanLocal(); status = 'Account source folders updated';
   }
   async function manageAccount(account: Account): Promise<void> {
-    const action = await vscode.window.showQuickPick([...(account.provider === 'manual' ? [] : ['Verify account identity', 'Open provider app']), ...(account.identity ? ['Forget verified identity'] : []), 'Import discovered local files', 'Import file / folder', 'Import reviewed memory text', 'Source folders', 'Rename account source', 'Provider access limitations', 'Remove account source'], { title: `${providerDetails[account.provider].name}: ${account.label}` });
+    const canVerify = ['chatgpt', 'codex', 'antigravity'].includes(account.provider);
+    const action = await vscode.window.showQuickPick([...(canVerify ? ['Verify account identity', 'Open provider app'] : account.provider === 'claude' ? ['Open provider app'] : []), ...(account.identity ? ['Forget verified identity'] : []), 'Import discovered local files', 'Import file / folder', 'Import reviewed memory text', 'Source folders', 'Rename account source', 'Provider access limitations', 'Remove account source'], { title: `${providerDetails[account.provider].name}: ${account.label}` });
     if (action === 'Import discovered local files') await selectImports(account);
     if (action === 'Import file / folder') await importFiles(account);
     if (action === 'Provider access limitations') void vscode.window.showInformationMessage(accountLimitation);
@@ -478,7 +626,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     importSelection: async argument => {
       const message = parseDashboardMessage({ ...(argument as object), action: 'importSelection' });
       const ids = [...new Set(message.ids || [])];
-      const candidates = discovered.filter(c => ids.includes(discoveryId(c.path)));
+      const candidates = discovered.filter(c => ids.includes(candidateId(c)));
       if (!ids.length || candidates.length !== ids.length) throw new Error('The discovery results changed. Scan and select the files again.');
       await importCandidates(candidates, message.accountId ? await chooseAccount(message.accountId) : undefined);
     },
@@ -486,8 +634,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     switchGithub: () => connect(true, true),
     repository: async () => { const github = await connect(); if (github) await repository(github); },
     push: () => push(false), sync: () => push(true), pull,
-    restore: async () => { if (await pull()) await install(['codex', 'antigravity']); },
-    install: () => install(['codex', 'antigravity']), installCodex: () => install(['codex']), installAntigravity: () => install(['antigravity']),
+    restore: async () => { if (await pull()) await install(['codex', 'antigravity', 'claude']); },
+    install: () => install(['codex', 'antigravity', 'claude']), installCodex: () => install(['codex']), installAntigravity: () => install(['antigravity']), installClaude: () => install(['claude']),
     addAccount: async argument => { const account = await addAccount(state, argument); if (account) { status = `Added ${providerDetails[account.provider].name} source: ${account.label}`; if (!argument) await manageAccount(account); } },
     account: async argument => {
       const selected = await chooseAccount(argument);

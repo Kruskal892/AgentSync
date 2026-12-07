@@ -30,13 +30,13 @@ Full skill directories, assets, scripts, and provider metadata are copied. Byte-
 
 Files with credential-like names, detected secret values, symlinks/junctions, unsafe Windows names, or excessive size are rejected as a whole configuration. Nothing is silently dropped from a skill. Review your selected content: heuristic secret detection cannot prove a file contains no sensitive information. Bundled/system/plugin caches, account databases, session history, and arbitrary agent home contents are not recursively imported.
 
-## Merge AGENTS.md and GEMINI.md without losing either source
+## Merge AGENTS.md and GEMINI.md into one shared instruction file
 
 1. Import both instruction files into the collection. Choose the same global/project scope, and combine only rules intended for the same project/environment.
 2. In **Collection**, choose **Merge instructions** (or run **AgentSync: Merge AGENTS.md and GEMINI.md**). Select the two or more instruction items you want to combine.
-3. Inspect the generated preview and choose **Create shared copy**. A new, **disabled** shared-instructions item is created. Both original collection items and original filesystem files are retained. Exactly identical whole documents are included once; different documents retain their complete text, whitespace, Markdown/code blocks, common lines, and source labels.
-4. Review/edit the canonical shared copy. This is a preservation merge, not an AI reconciliation: if one source says “use npm” and another says “use yarn”, both remain until you deliberately resolve that contradiction. `AGENTS.override.md` and mixed scopes are excluded from merging.
-5. Enable the reviewed shared item and install it. One canonical text deploys as **AGENTS.md for Codex** and **GEMINI.md for Antigravity**. Existing differing unmanaged files still require approval and are backed up before replacement. If enabled originals share the same destination, the installer asks which item to use; select the shared item or disable the old library entries for future deployment. Disabling library entries does not delete installed files.
+3. Inspect the generated preview and choose **Merge & replace originals**. One canonical, **enabled** `shared-instructions` item is created, and the old separate `AGENTS.md` / `GEMINI.md` library items are archived/replaced. Identical documents and duplicate top-level sections are included once; differing sections retain their complete text, whitespace, Markdown/code blocks, and original rules.
+4. Review/edit the canonical shared copy if needed. `AGENTS.override.md` and mixed scopes are excluded from merging.
+5. Install the shared item. One canonical text deploys as **AGENTS.md for Codex / ChatGPT** and **GEMINI.md for Antigravity**, and redundant legacy `AGENTS.md` / `GEMINI.md` duplicates in the same scope are backed up and removed.
 
 The merge operation itself never replaces either original. Original changes after a merge do not rewrite your reviewed shared copy automatically; merge again or edit it deliberately. Keep provider-only directives scoped appropriately during review. Existing additional instruction files (for example a separate Antigravity global `AGENTS.md`) may still be loaded by the provider; inspect those too when resolving behavioral contradictions.
 
@@ -124,13 +124,15 @@ Paths checked against official documentation on **2026-11-11**, and the installe
 
 | Configuration | Discovery | Install |
 | --- | --- | --- |
-| Codex skills | `~/.agents/skills`, legacy `~/.codex/skills`, project `.agents/skills`, project `.codex/skills` | `~/.agents/skills` or chosen project `.agents/skills` |
+| Codex skills | `~/.agents/skills`, legacy `~/.codex/skills`, project `.agents/skills`, project `.codex/skills` | `~/.agents/skills` or chosen project `.agents/skills` (cleans legacy duplicates) |
+| Codex MCP & settings | `$CODEX_HOME/config.toml` (`[mcp_servers.*]` & portable top-level/feature keys), project `.codex/config.toml` | Merged into `$CODEX_HOME/config.toml` or project `.codex/config.toml`, preserving `[projects.*]` and local secrets |
 | Codex instructions | `$CODEX_HOME/AGENTS.md`, `AGENTS.override.md`, project `AGENTS.md` / override | Codex home or selected project root |
 | Codex command rules | Codex home / project `.codex/rules/*.rules` | Same provider-specific location; no conversion to Markdown |
 | Codex agents | Codex home / project `.codex/agents/*.toml` | Same provider-specific location |
-| Antigravity skills | `~/.gemini/config/skills`, legacy `~/.gemini/antigravity/skills`, `~/.gemini/skills`, project `.agents/skills` / `.agent/skills` | `~/.gemini/config/skills` or selected project `.agents/skills` |
-| Antigravity instructions | `~/.gemini/{AGENTS,GEMINI}.md`, config equivalents, project root / `.agents` equivalents | `~/.gemini/{AGENTS,GEMINI}.md` or selected project root |
-| Shared instructions | Created by **Merge instructions** from selected library items | One canonical text → Codex `AGENTS.md`, Antigravity `GEMINI.md` |
+| Antigravity skills | `~/.gemini/config/skills`, legacy `~/.gemini/antigravity/skills`, `~/.gemini/skills`, project `.agents/skills` / `.agent/skills` | `~/.gemini/config/skills` or selected project `.agents/skills` (skips skills already in active plugins) |
+| Antigravity MCP & settings | `~/.gemini/config/mcp_config.json`, project `.agents/mcp_config.json`, `~/.gemini/config/config.json` | Merged into `mcp_config.json` / `config.json`, preserving local secrets |
+| Antigravity instructions | `~/.gemini/{AGENTS,GEMINI}.md`, config equivalents, project root / `.agents` equivalents | `~/.gemini/GEMINI.md` or selected project root |
+| Shared instructions | Created by **Merge instructions** from selected library items | One canonical text → Codex/ChatGPT `AGENTS.md`, Antigravity `GEMINI.md` (replaces old separate items) |
 | Antigravity rules | config / project `.agents/rules/*.md` (legacy `.agent` discovered too) | config / project `.agents/rules`; original trigger frontmatter retained |
 | Antigravity workflows | config / project `.agents/workflows/*.md` and legacy `.agent` | Same format/location; workflows are legacy in current docs |
 | Antigravity agents | config / project `.agents/agents/*.md` | Same provider-specific location; directory-based agents require manual export |
@@ -150,7 +152,7 @@ Settings (all machine/profile scoped):
 | `agentsync.autoSyncDelay` | `10` seconds |
 | `agentsync.installAfterSync` | `true` (previously chosen destinations) |
 
-Limits: **5 MiB/file**, **1,500 files**, **25 MiB per library upload/download**, **1,000 manifest items**. Symlinked skills must be imported from their real directory instead. Credentials/MCP server secrets and general `config.toml` files are not migrated. The extension copies files, never runs scripts, and preserves executable metadata in the shared manifest; Windows does not have POSIX executable bits.
+Limits: **5 MiB/file**, **1,500 files**, **25 MiB per library upload/download**, **1,000 manifest items**. Symlinked skills must be imported from their real directory instead. Literal credential values in MCP `env`/`headers` are redacted to `${VAR}` placeholders on import and preserved locally on install. The extension copies files, never runs scripts, and preserves executable metadata in the shared manifest; Windows does not have POSIX executable bits.
 
 ## Development and verification
 

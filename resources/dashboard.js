@@ -61,7 +61,7 @@
     const search = node('input'); search.type = 'search'; search.placeholder = 'Search by name or source…'; search.value = query; search.setAttribute('aria-label', 'Search configurations'); search.dataset.focus = 'search';
     search.addEventListener('input', () => { query = search.value; render(); });
     return add(node('div', 'tools'), search,
-      selectControl('Configuration type', [['all', 'All types'], ...['skills', 'rules', 'instructions', 'workflows', 'agents', 'memories', 'other'].map(k => [k, k[0].toUpperCase() + k.slice(1)])], kind, value => { kind = value; render(); }),
+      selectControl('Configuration type', [['all', 'All types'], ...['skills', 'mcp', 'settings', 'rules', 'instructions', 'workflows', 'agents', 'memories', 'other'].map(k => [k, k === 'mcp' ? 'MCP' : k[0].toUpperCase() + k.slice(1)])], kind, value => { kind = value; render(); }),
       selectControl('Provider filter', [['all', 'All providers'], ...state.providers.map(p => [p.id, p.name])], provider, value => { provider = value; render(); }));
   }
   function matches(item) { return (kind === 'all' || kind === item.kind) && (provider === 'all' || provider === item.provider) && `${item.name} ${providerName(item.provider)} ${item.path || ''}`.toLowerCase().includes(query.toLowerCase()); }
@@ -72,8 +72,9 @@
       const accounts = state.accounts.filter(a => a.provider === source.id);
       if (source.id === 'manual' && !accounts.length) continue;
       const section = node('section', 'section');
-      const title = add(node('div', 'provider-title'), node('span', 'provider-mark', source.initial), add(node('div'), node('h2', '', source.name), node('p', 'provider-note', source.id === 'manual' ? 'Manual import' : source.id === 'antigravity' ? 'Google identity / Desktop OAuth setup required' : 'ChatGPT identity / local imports')));
-      const providerActions = add(node('div', 'actions'), source.id !== 'manual' ? button(source.id === 'antigravity' ? 'Continue with Google' : 'Continue with ChatGPT', 'authenticate', { provider: source.id }, 'secondary') : null, localButton('Add nickname', () => openAccount(source.id), 'text'));
+      const title = add(node('div', 'provider-title'), node('span', 'provider-mark', source.initial), add(node('div'), node('h2', '', source.name), node('p', 'provider-note', source.id === 'manual' ? 'Manual import' : source.id === 'claude' ? 'Claude Code local imports' : source.id === 'antigravity' ? 'Google identity / Desktop OAuth setup required' : 'ChatGPT identity / local imports')));
+      const canOAuth = ['chatgpt', 'codex', 'antigravity'].includes(source.id);
+      const providerActions = add(node('div', 'actions'), canOAuth ? button(source.id === 'antigravity' ? 'Continue with Google' : 'Continue with ChatGPT', 'authenticate', { provider: source.id }, 'secondary') : null, localButton('Add nickname', () => openAccount(source.id), 'text'));
       add(section, add(node('div', 'section-heading'), title, providerActions), node('p', 'provider-description', source.description));
       if (!accounts.length) add(section, add(node('div', 'empty inline'), node('p', '', `No ${source.name} accounts saved yet.`), localButton(`Add ${source.name} account`, () => openAccount(source.id))));
       for (const account of accounts) {
@@ -83,7 +84,7 @@
         if (account.identity) details.append(node('p', 'account-detail', `${account.identity.email || account.identity.name || 'Provider identity'}${account.identity.email && !account.identity.emailVerified ? ' (email unverified)' : ''}. Identity checked: ${date(account.identity.verifiedAt)}. Valid until: ${date(account.identity.expiresAt)}.`));
         if (account.loginOpenedAt) details.append(node('p', 'account-detail', `Sign-in opened ${date(account.loginOpenedAt)}. Login status is managed by ${source.name}.`));
         for (const directory of account.directories) details.append(node('p', 'account-detail path', directory));
-        const actions = add(node('div', 'actions'), source.id !== 'manual' ? button(account.identity ? 'Verify again' : source.id === 'antigravity' ? 'Continue with Google' : 'Continue with ChatGPT', 'signIn', { accountId: account.id }, 'secondary') : null,
+        const actions = add(node('div', 'actions'), canOAuth ? button(account.identity ? 'Verify again' : source.id === 'antigravity' ? 'Continue with Google' : 'Continue with ChatGPT', 'signIn', { accountId: account.id }, 'secondary') : null,
           button('Scan & import', 'syncAccount', { accountId: account.id }), button('Import files', 'importFiles', { accountId: account.id }, 'secondary'), button('More', 'accountFolders', { accountId: account.id }, 'text'));
         add(section, add(node('div', 'account-row'), details, actions));
       }

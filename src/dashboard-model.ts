@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { Provider } from './model';
+import { Candidate, Provider } from './model';
 import { accountInput } from './providers';
 
-const actions = ['openDashboard', 'scan', 'sync', 'connect', 'switchGithub', 'repository', 'push', 'pull', 'restore', 'install', 'installCodex', 'installAntigravity', 'addAccount', 'signIn', 'authenticate', 'configureGoogle', 'unlinkIdentity', 'openProvider', 'mergeInstructions', 'syncAccount', 'importFiles', 'importMemories', 'accountFolders', 'renameAccount', 'removeAccount', 'manageItem', 'toggleItem', 'removeItem', 'importSelection', 'settings', 'openLibrary', 'export', 'addDirectory', 'autoSync'] as const;
+const actions = ['openDashboard', 'scan', 'sync', 'connect', 'switchGithub', 'repository', 'push', 'pull', 'restore', 'install', 'installCodex', 'installAntigravity', 'installClaude', 'addAccount', 'signIn', 'authenticate', 'configureGoogle', 'unlinkIdentity', 'openProvider', 'mergeInstructions', 'syncAccount', 'importFiles', 'importMemories', 'accountFolders', 'renameAccount', 'removeAccount', 'manageItem', 'toggleItem', 'removeItem', 'importSelection', 'settings', 'openLibrary', 'export', 'addDirectory', 'autoSync'] as const;
 export interface DashboardMessage { action: typeof actions[number]; accountId?: string; itemId?: string; provider?: Provider; label?: string; ids?: string[]; enabled?: boolean }
 export function discoveryId(source: string): string { return createHash('sha256').update(source).digest('hex'); }
+export function candidateId(candidate: Pick<Candidate, 'path' | 'subkey'>): string {
+  return discoveryId(candidate.subkey ? `${candidate.path}#${candidate.subkey}` : candidate.path);
+}
 export function parseDashboardMessage(value: unknown): DashboardMessage {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid interface request.');
   const message = value as DashboardMessage;

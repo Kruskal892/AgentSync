@@ -7,6 +7,7 @@ export const providerDetails: Record<Provider, { name: string; initial: string; 
   chatgpt: { name: 'ChatGPT', initial: 'Ch', url: 'https://chatgpt.com/', description: 'Verify your account with Continue with ChatGPT. Import reviewed instructions, skills, and memory text separately.' },
   codex: { name: 'Codex', initial: 'Cx', extensionId: 'openai.chatgpt', signInCommand: 'chatgpt.openSidebar', url: 'https://learn.chatgpt.com/docs/auth', description: 'Verify your ChatGPT identity for this source. Local Codex sign-in and configuration imports remain separate.' },
   antigravity: { name: 'Antigravity', initial: 'Ag', extensionId: 'google.google-antigravity', signInCommand: 'antigravity.signIn', url: 'https://antigravity.google/docs/getting-started', description: 'Verify your Google identity with an AgentSync Desktop OAuth client. Import Antigravity local files separately.' },
+  claude: { name: 'Claude', initial: 'Cl', extensionId: 'anthropic.claude-code', url: 'https://claude.ai/', description: 'Import and deploy Claude Code skills, CLAUDE.md rules, and MCP configurations.' },
   manual: { name: 'Other tool', initial: '+', url: 'https://agentskills.io/', description: 'A named source for portable skills and text. No authentication integration.' }
 };
 export function accountInput(value: unknown): { provider: Provider; label: string } {

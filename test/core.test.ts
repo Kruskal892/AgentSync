@@ -10,10 +10,11 @@ import { Candidate, Bundle } from '../src/model';
 import { digest, exists, safeRelative, validateFile } from '../src/files';
 import { GitHub, Request, Snapshot } from '../src/github';
 import { synchronize } from '../src/sync';
-import { installBundle, readInstallation, targetPath } from '../src/installer';
+import { installBundle, installMergedConfig, activeAntigravityPluginSkills, cleanupInstructionDuplicates, cleanupSkillDuplicates, readInstallation, targetPath } from '../src/installer';
 import { accountInput, candidatesForAccount, providerDetails } from '../src/providers';
 import { discoveryId, parseDashboardMessage } from '../src/dashboard-model';
 import { mergeableInstruction, mergeInstructions } from '../src/instructions';
+import { parseCodexConfig } from '../src/mcp';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentsync-test-'));
@@ -338,7 +339,7 @@ test('reviewed memory text is portable and restored as archive-only content', as
 async function instruction(root: string, filename: string, content: string, scope: Candidate['scope'] = 'project'): Promise<Bundle> {
   return fromCandidate({ name: path.basename(filename, '.md'), kind: 'instructions', format: filename === 'GEMINI.md' ? 'gemini-md' : 'agents-md', provider: filename === 'GEMINI.md' ? 'antigravity' : 'codex', compatible: filename === 'GEMINI.md' ? ['antigravity'] : ['codex', 'antigravity'], scope, path: await write(root, filename, content) });
 }
-test('instruction merging preserves both full documents and never changes original files or bundles', async t => {
+test('instruction merging preserves differing documents, deduplicates shared sections, and replaces old items', async t => {
   const root = await fixture(t);
   const agentsText = '# Rules\r\n\r\n- Keep this common rule\r\n- Use npm\r\n```ts\r\nconst value = 1;\r\n```';
   const geminiText = '# Rules\n\n- Keep this common rule\n- Use yarn\n\n## Another section\nPreserve my spacing.\n';
@@ -346,16 +347,20 @@ test('instruction merging preserves both full documents and never changes origin
   const gemini = await instruction(path.join(root, 'g'), 'GEMINI.md', geminiText);
   const merged = mergeInstructions([agents, gemini]); const text = merged.files.get('AGENTS.md')!.toString();
   assert.ok(text.includes(agentsText)); assert.ok(text.includes(geminiText));
-  assert.match(text, /Source: AGENTS\.md/); assert.match(text, /Source: GEMINI\.md/);
-  assert.equal(text.split('- Keep this common rule').length - 1, 2, 'Common lines are preserved in their original context');
-  assert.equal(merged.item.enabled, false); assert.equal(merged.item.format, 'shared-instructions');
-  assert.deepEqual(merged.item.compatible, ['codex', 'antigravity']);
+  assert.ok(!/<!-- Source:/.test(text));
+  assert.equal(merged.item.enabled, true); assert.equal(merged.item.id, 'shared-instructions-project');
+  assert.equal(merged.item.format, 'shared-instructions');
+  assert.deepEqual(merged.item.compatible, ['codex', 'antigravity', 'claude', 'chatgpt']);
   assert.equal(agents.files.get('AGENTS.md')!.toString(), agentsText); assert.equal(gemini.files.get('GEMINI.md')!.toString(), geminiText);
   assert.equal(await fs.readFile(path.join(root, 'a/AGENTS.md'), 'utf8'), agentsText);
   assert.equal(await fs.readFile(path.join(root, 'g/GEMINI.md'), 'utf8'), geminiText);
   const library = new Library(path.join(root, 'library'), path.join(root, 'backups')); await library.load();
-  await library.import(agents, async () => 'incoming'); await library.import(gemini, async () => 'incoming'); await library.import(merged, async () => 'incoming');
-  assert.equal(library.manifest.items.length, 3); assert.equal(library.manifest.items.filter(i => i.enabled).length, 2);
+  await library.import(agents, async () => 'incoming'); await library.import(gemini, async () => 'incoming');
+  const consolidated = await library.consolidateInstructions();
+  assert.equal(consolidated.length, 1);
+  assert.equal(library.manifest.items.length, 1);
+  assert.equal(library.manifest.items[0].id, 'shared-instructions-project');
+  assert.equal(library.manifest.items[0].enabled, true);
 });
 test('instruction merging rejects mixed scopes, override files, non-instruction formats and invalid text', async t => {
   const root = await fixture(t); const agents = await instruction(root, 'AGENTS.md', 'Original rules');
@@ -369,25 +374,240 @@ test('instruction merging rejects mixed scopes, override files, non-instruction 
   binary.files.set('GEMINI.md', Buffer.from([0xff, 0])); binary.item.hash = digest(binary.files);
   assert.throws(() => mergeInstructions([agents, binary]), /UTF-8/);
 });
-test('identical whole instruction documents occur once; different documents keep their context', async t => {
+test('identical whole instruction documents and identical sections occur once', async t => {
   const root = await fixture(t); const text = '# Rules\nKeep everything.\n';
   const a = await instruction(root, 'AGENTS.md', text); const b = await instruction(root, 'GEMINI.md', text);
-  const merged = mergeInstructions([a, b]); assert.equal(merged.files.get('AGENTS.md')!.toString().split(text).length - 1, 1);
+  const merged = mergeInstructions([a, b]); assert.equal(merged.files.get('AGENTS.md')!.toString().split(text.trim()).length - 1, 1);
+  const a2 = await instruction(path.join(root, 's1'), 'AGENTS.md', '# Shared\nSame rule.\n\n# Codex Only\nUse npm.\n');
+  const b2 = await instruction(path.join(root, 's2'), 'GEMINI.md', '# Shared\nSame rule.\n\n# Gemini Only\nUse yarn.\n');
+  const merged2 = mergeInstructions([a2, b2]);
+  const text2 = merged2.files.get('AGENTS.md')!.toString();
+  assert.equal(text2.split('# Shared').length - 1, 1);
+  assert.ok(text2.includes('# Codex Only')); assert.ok(text2.includes('# Gemini Only'));
 });
-test('shared instruction content installs under both provider filenames with backups and explicit replacement approval', async t => {
+test('shared instruction content installs under both provider filenames and cleans redundant global AGENTS.md', async t => {
   const root = await fixture(t); const agentsText = '# Original AGENTS\nKeep this.'; const geminiText = '# Original GEMINI\nKeep that.';
-  const agents = await instruction(path.join(root, 'source'), 'AGENTS.md', agentsText); const gemini = await instruction(path.join(root, 'source'), 'GEMINI.md', geminiText);
+  const agents = await instruction(path.join(root, 'source'), 'AGENTS.md', agentsText, 'global'); const gemini = await instruction(path.join(root, 'source'), 'GEMINI.md', geminiText, 'global');
   const bundle = mergeInstructions([agents, gemini]);
-  const paths = { home: root, codexHome: path.join(root, '.codex'), codexSkills: path.join(root, '.agents/skills'), antigravityHome: path.join(root, '.gemini/config'), workspace: path.join(root, 'project') };
-  assert.equal(targetPath(bundle, 'codex', paths), undefined, 'Drafts do not install');
-  bundle.item.enabled = true;
+  assert.equal(bundle.item.id, 'shared-instructions'); assert.equal(bundle.item.enabled, true);
+  const paths = { home: root, codexHome: path.join(root, '.codex'), codexSkills: path.join(root, '.agents/skills'), antigravityHome: path.join(root, '.gemini/config') };
   const a = targetPath(bundle, 'codex', paths)!; const g = targetPath(bundle, 'antigravity', paths)!;
-  assert.equal(a, path.join(paths.workspace, 'AGENTS.md')); assert.equal(g, path.join(paths.workspace, 'GEMINI.md'));
-  await write(paths.workspace, 'AGENTS.md', agentsText); await write(paths.workspace, 'GEMINI.md', geminiText);
+  assert.equal(a, path.join(paths.codexHome, 'AGENTS.md')); assert.equal(g, path.join(root, '.gemini/GEMINI.md'));
+  await write(paths.codexHome, 'AGENTS.md', agentsText);
+  await write(path.join(root, '.gemini'), 'GEMINI.md', geminiText);
+  await write(path.join(root, '.gemini'), 'AGENTS.md', agentsText);
   const backupRoot = path.join(root, 'backups'); let approvals = 0;
   await installBundle({ bundle, target: a, backupRoot, approve: async () => false }); assert.equal(await fs.readFile(a, 'utf8'), agentsText);
   for (const target of [a, g]) await installBundle({ bundle, target, backupRoot, approve: async () => { approvals++; return true; } });
+  await cleanupInstructionDuplicates(bundle, 'antigravity', paths, g, backupRoot);
   assert.equal(approvals, 2); assert.equal(await fs.readFile(a, 'utf8'), await fs.readFile(g, 'utf8'));
-  assert.ok((await fs.readFile(a, 'utf8')).includes(agentsText)); assert.ok((await fs.readFile(g, 'utf8')).includes(geminiText));
-  assert.equal((await fs.readdir(backupRoot)).length, 2);
+  assert.equal(await exists(path.join(root, '.gemini/AGENTS.md')), false);
+  assert.ok((await fs.readdir(backupRoot)).length >= 3);
+});
+test('skills deduplicate across CRLF/LF, executable bits, manual/global scopes, and collapse -8hex clones', async t => {
+  const root = await fixture(t);
+  const library = new Library(path.join(root, 'library'), path.join(root, 'backups')); await library.load();
+  const c1 = await skill(path.join(root, 'win'), 'review', 'Line one.\nLine two.');
+  const b1 = await fromCandidate(c1, 'Account A');
+  await library.import(b1, async () => assert.fail('first import'));
+
+  const c2 = await skill(path.join(root, 'posix'), 'review', 'Line one.\r\nLine two.');
+  c2.provider = 'antigravity'; c2.scope = 'manual';
+  const b2 = await fromCandidate(c2, 'Account B');
+  b2.item.executable = ['scripts/check.js']; b2.item.hash = digest(b2.files, b2.item.executable);
+  await library.import(b2, async () => assert.fail('CRLF/executable/manual should deduplicate'));
+  assert.equal(library.manifest.items.length, 1);
+  assert.deepEqual(library.manifest.items[0].accounts, ['Account A', 'Account B']);
+  assert.equal(library.manifest.items[0].scope, 'global');
+
+  const c3 = await skill(path.join(root, 'diff'), 'review', 'Slightly different.');
+  const b3 = await fromCandidate(c3, 'Account C');
+  await library.import(b3, async () => 'existing');
+  assert.equal(library.manifest.items.length, 1);
+  assert.ok(library.manifest.items[0].accounts.includes('Account C'));
+
+  // Simulate legacy -8hex clone created by Keep both and collapse it.
+  await library.import(b3, async () => 'both');
+  assert.equal(library.manifest.items.length, 2);
+  const removed = await library.deduplicateSkills(async () => 'existing');
+  assert.equal(removed.length, 1);
+  assert.equal(library.manifest.items.length, 1);
+});
+test('active Antigravity plugin skills are detected and legacy duplicate skill folders are cleaned', async t => {
+  const root = await fixture(t);
+  const paths = { home: root, codexHome: path.join(root, '.codex'), codexSkills: path.join(root, '.agents/skills'), antigravityHome: path.join(root, '.gemini/config') };
+  await write(path.join(paths.antigravityHome, 'plugins/ponytail/skills/ponytail'), 'SKILL.md', '---\nname: ponytail\ndescription: Minimalism\n---\nBody\n');
+  await write(path.join(paths.antigravityHome, 'plugins/disabled-plugin/skills/disabled-skill'), 'SKILL.md', '---\nname: disabled-skill\ndescription: Off\n---\nBody\n');
+  await write(paths.antigravityHome, 'config.json', JSON.stringify({ plugins: { 'disabled-plugin': { enabled: false } } }));
+  const pluginSkills = await activeAntigravityPluginSkills(paths, false);
+  assert.ok(pluginSkills.has('ponytail'));
+  assert.ok(!pluginSkills.has('disabled-skill'));
+
+  const legacyDir = path.join(paths.codexHome, 'skills/review');
+  await write(legacyDir, 'SKILL.md', 'legacy');
+  const backupRoot = path.join(root, 'backups');
+  await cleanupSkillDuplicates('review', 'codex', false, paths, path.join(paths.codexSkills, 'review'), backupRoot);
+  assert.equal(await exists(legacyDir), false);
+  assert.ok((await fs.readdir(backupRoot)).length > 0);
+});
+test('MCP servers and portable settings scan, deduplicate across Codex/Antigravity, redact secrets, and preserve projects', async t => {
+  const root = await fixture(t);
+  const home = path.join(root, 'home');
+  const agyMcp = path.join(home, '.gemini/config/mcp_config.json');
+  const codexToml = path.join(home, '.codex/config.toml');
+  await write(path.dirname(agyMcp), 'mcp_config.json', JSON.stringify({
+    mcpServers: {
+      context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'], env: { API_KEY: 'sk-proj-' + 'a'.repeat(30) } }
+    }
+  }));
+  await write(path.dirname(codexToml), 'config.toml', [
+    'model = "gpt-5.3-codex"',
+    'sandbox_mode = "workspace-write"',
+    '',
+    '[features]',
+    'web_search = true',
+    '',
+    '[projects."D:\\\\Work\\\\app"]',
+    'trust_level = "trusted"',
+    '',
+    '[mcp_servers.context7]',
+    'command = "npx"',
+    'args = ["-y", "@upstash/context7-mcp"]',
+    'env = { API_KEY = "sk-proj-' + 'a'.repeat(30) + '" }'
+  ].join('\n'));
+
+  const scanned = await scan({ home, workspaces: [] });
+  const mcpItems = scanned.items.filter(i => i.kind === 'mcp');
+  const settingsItems = scanned.items.filter(i => i.kind === 'settings');
+  assert.equal(mcpItems.length, 1);
+  assert.equal(mcpItems[0].name, 'context7');
+  assert.equal(settingsItems.length, 1);
+
+  const library = new Library(path.join(root, 'library'), path.join(root, 'backups')); await library.load();
+  const mcpBundle = await fromCandidate(mcpItems[0], 'acc-1', home);
+  assert.ok(mcpBundle.files.get('mcp.json')!.toString().includes('${API_KEY}'));
+  assert.ok(!mcpBundle.files.get('mcp.json')!.toString().includes('sk-proj-'));
+  await library.import(mcpBundle, async () => assert.fail('no conflict'));
+  const settingsBundle = await fromCandidate(settingsItems[0], 'acc-1', home);
+  await library.import(settingsBundle, async () => assert.fail('no conflict'));
+
+  const installHome = path.join(root, 'machine2');
+  const targetToml = path.join(installHome, '.codex/config.toml');
+  await write(path.dirname(targetToml), 'config.toml', '[projects."D:\\\\Other"]\ntrust_level = "trusted"\n');
+  const records = await installMergedConfig({
+    bundles: [mcpBundle, settingsBundle],
+    provider: 'codex',
+    target: targetToml,
+    home: installHome,
+    backupRoot: path.join(root, 'install-backups'),
+    records: [],
+    approve: async () => true
+  });
+  assert.equal(records?.length, 2);
+  const writtenToml = await fs.readFile(targetToml, 'utf8');
+  assert.ok(writtenToml.includes('[projects."D:\\\\Other"]'));
+  assert.ok(writtenToml.includes('[mcp_servers.context7]'));
+  assert.equal(parseCodexConfig(writtenToml).settings.model, 'gpt-5.3-codex');
+
+  const targetJson = path.join(installHome, '.gemini/config/mcp_config.json');
+  await installMergedConfig({
+    bundles: [mcpBundle],
+    provider: 'antigravity',
+    target: targetJson,
+    home: installHome,
+    backupRoot: path.join(root, 'install-backups'),
+    records: [],
+    approve: async () => true
+  });
+  const writtenJson = JSON.parse(await fs.readFile(targetJson, 'utf8')) as { mcpServers: Record<string, { command: string }> };
+  assert.equal(writtenJson.mcpServers.context7.command, 'npx');
+
+  // Detect local edit via readInstallation
+  await fs.writeFile(targetJson, JSON.stringify({ mcpServers: { context7: { command: 'node', args: ['local.js'] } } }));
+  const check = await readInstallation(mcpBundle.item, { itemId: mcpBundle.item.id, target: targetJson, hash: mcpBundle.item.hash, provider: 'antigravity', subkey: 'context7' }, installHome);
+  assert.equal(check?.changed, true);
+});
+test('Claude CLAUDE.md, skills, and .claude.json mcpServers scan and install without overwriting unrelated keys', async t => {
+  const root = await fixture(t);
+  const home = path.join(root, 'home');
+  await skill(path.join(home, '.claude/skills'), 'claude-skill');
+  await write(path.join(home, '.claude'), 'CLAUDE.md', '# Claude Rules\nBe concise.\n');
+  await write(home, '.claude.json', JSON.stringify({ theme: 'dark', mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } } }));
+
+  const scanned = await scan({ home, workspaces: [] });
+  assert.ok(scanned.items.some(i => i.provider === 'claude' && i.kind === 'skills' && i.name === 'claude-skill'));
+  assert.ok(scanned.items.some(i => i.provider === 'claude' && i.format === 'claude-md'));
+  const mcpCand = scanned.items.find(i => i.provider === 'claude' && i.kind === 'mcp' && i.name === 'github')!;
+  assert.ok(mcpCand);
+
+  const mcpBundle = await fromCandidate(mcpCand, undefined, home);
+  const installHome = path.join(root, 'm2');
+  const targetClaudeJson = path.join(installHome, '.claude.json');
+  await write(installHome, '.claude.json', JSON.stringify({ numStartups: 42, mcpServers: {} }));
+  const records = await installMergedConfig({
+    bundles: [mcpBundle],
+    provider: 'claude',
+    target: targetClaudeJson,
+    home: installHome,
+    backupRoot: path.join(root, 'backups'),
+    records: [],
+    approve: async () => true
+  });
+  assert.equal(records?.length, 1);
+  const updated = JSON.parse(await fs.readFile(targetClaudeJson, 'utf8')) as { numStartups: number; mcpServers: Record<string, { command: string }> };
+  assert.equal(updated.numStartups, 42);
+  assert.equal(updated.mcpServers.github.command, 'npx');
+});
+test('agy-fast and non-always_on rules are excluded from merging and cleanup while GEMINI/AGENTS/CLAUDE/always_on rules merge into one', async t => {
+  const root = await fixture(t);
+  const library = new Library(path.join(root, 'library'), path.join(root, 'backups')); await library.load();
+  const agents = await instruction(path.join(root, 'a'), 'AGENTS.md', '# Lint & Build\n- Never run lint.\n\n## Test File Cleanup\n- Remove temp tests.\n', 'global');
+  const gemini = await instruction(path.join(root, 'g'), 'GEMINI.md', '# 1. Lint & Build\n- Never run lint.\n- Do not claim unrun builds.\n', 'global');
+  const claude = await fromCandidate({ name: 'CLAUDE', kind: 'instructions', format: 'claude-md', provider: 'claude', compatible: ['claude'], scope: 'global', path: await write(path.join(root, 'c'), 'CLAUDE.md', '# Claude Note\nAlways verify.\n') });
+  const alwaysOn = await fromCandidate({ name: 'extra', kind: 'rules', format: 'antigravity-rule', provider: 'antigravity', compatible: ['antigravity'], scope: 'global', path: await write(path.join(root, 'r'), 'extra.md', '---\ntrigger: always_on\n---\n# Extra Rule\nStay focused.\n') });
+  const agyFast = await fromCandidate({ name: 'agy-fast-agents', kind: 'rules', format: 'antigravity-rule', provider: 'antigravity', compatible: ['antigravity'], scope: 'global', path: await write(path.join(root, 'af'), 'AGENTS.md', '# agy-fast Tool Routing\nKeep fast.\n') });
+  const globRule = await fromCandidate({ name: 'ts-only', kind: 'rules', format: 'antigravity-rule', provider: 'antigravity', compatible: ['antigravity'], scope: 'global', path: await write(path.join(root, 'gr'), 'ts-only.md', '---\ntrigger: glob\nglobs: **/*.ts\n---\nUse strict TS.\n') });
+
+  for (const b of [agents, gemini, claude, alwaysOn, agyFast, globRule]) await library.import(b, async () => 'incoming');
+  await library.consolidateInstructions();
+  assert.ok(library.manifest.items.some(i => i.id === 'shared-instructions'));
+  assert.ok(library.manifest.items.some(i => i.id === 'agy-fast-agents'), 'agy-fast must remain separate');
+  assert.ok(library.manifest.items.some(i => i.id === 'ts-only'), 'glob rule must remain separate');
+
+  const mergedText = (await library.bundle(library.manifest.items.find(i => i.id === 'shared-instructions')!)).files.get('AGENTS.md')!.toString('utf8');
+  assert.ok(mergedText.includes('Test File Cleanup'));
+  assert.ok(mergedText.includes('Claude Note'));
+  assert.ok(mergedText.includes('Extra Rule'));
+  assert.ok(!mergedText.includes('agy-fast Tool Routing'));
+
+  // Cleanup on disk preserves agy-fast and glob rule while removing redundant AGENTS.md / always_on rule
+  const paths = { home: root, codexHome: path.join(root, '.codex'), codexSkills: path.join(root, '.agents/skills'), antigravityHome: path.join(root, '.gemini/config'), claudeHome: path.join(root, '.claude') };
+  await write(path.join(root, '.gemini'), 'AGENTS.md', 'old');
+  await write(path.join(paths.antigravityHome, 'rules'), 'extra.md', '---\ntrigger: always_on\n---\nold');
+  const agyFastDisk = await write(path.join(paths.antigravityHome, 'plugins/agy-fast/rules'), 'AGENTS.md', '# agy-fast Tool Routing\nKeep fast.');
+  const globDisk = await write(path.join(paths.antigravityHome, 'rules'), 'ts-only.md', '---\ntrigger: glob\nglobs: **/*.ts\n---\nUse strict TS.');
+  await cleanupInstructionDuplicates(await library.bundle(library.manifest.items.find(i => i.id === 'shared-instructions')!), 'antigravity', paths, path.join(root, '.gemini/GEMINI.md'), path.join(root, 'backups'));
+  assert.equal(await exists(path.join(root, '.gemini/AGENTS.md')), false);
+  assert.equal(await exists(path.join(paths.antigravityHome, 'rules/extra.md')), false);
+  assert.equal(await exists(agyFastDisk), true);
+  assert.equal(await exists(globDisk), true);
+});
+test('remote sync automatically compares and merges differing shared-instructions without conflict prompt', async t => {
+  const root = await fixture(t);
+  const library = new Library(path.join(root, 'library'), path.join(root, 'backups')); await library.load();
+  const localShared = mergeInstructions([
+    await instruction(path.join(root, 'l1'), 'AGENTS.md', '# Local Rule\nKeep local.', 'global'),
+    await instruction(path.join(root, 'l2'), 'GEMINI.md', '# Gemini Rule\nKeep gemini.', 'global')
+  ]);
+  await library.import(localShared, async () => 'incoming');
+  const remoteShared = mergeInstructions([
+    await instruction(path.join(root, 'r1'), 'AGENTS.md', '# Remote Rule\nKeep remote.', 'global'),
+    await instruction(path.join(root, 'r2'), 'GEMINI.md', '# Gemini Rule\nKeep gemini.', 'global')
+  ]);
+  await library.import(remoteShared, async () => assert.fail('should auto-merge without prompting'), true);
+  assert.equal(library.manifest.items.length, 1);
+  const mergedText = (await library.bundle(library.manifest.items[0])).files.get('AGENTS.md')!.toString('utf8');
+  assert.ok(mergedText.includes('Local Rule'));
+  assert.ok(mergedText.includes('Remote Rule'));
+  assert.equal(mergedText.split('# Gemini Rule').length - 1, 1);
 });

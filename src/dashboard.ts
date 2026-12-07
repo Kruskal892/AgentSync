@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { ViewState } from './tree';
 import { providers } from './model';
 import { providerDetails } from './providers';
-import { DashboardMessage, discoveryId, parseDashboardMessage } from './dashboard-model';
+import { DashboardMessage, candidateId, parseDashboardMessage } from './dashboard-model';
 
 export interface Activity { at: string; action: string; detail: string; failed: boolean }
 export interface DashboardState extends ViewState { busy: boolean; error?: string; autoSync: boolean; activity: Activity[] }
@@ -54,7 +54,7 @@ export class Dashboard implements vscode.WebviewViewProvider, vscode.Disposable 
       accounts: state.accounts.map(a => ({ id: a.id, label: a.label, provider: a.provider, status: a.status, count: state.items.filter(i => i.accounts.includes(a.id)).length, directories: a.directories || [], loginOpenedAt: a.loginOpenedAt, lastImportedAt: a.lastImportedAt,
         identity: a.identity ? { email: a.identity.email, emailVerified: a.identity.emailVerified, name: a.identity.name, verifiedAt: a.identity.verifiedAt, expiresAt: a.identity.expiresAt } : undefined })),
       items: state.items.map(i => ({ id: i.id, name: i.name, kind: i.kind, provider: i.provider, enabled: i.enabled, scope: i.scope, fileCount: i.files.length, modifiedAt: i.modifiedAt, accountIds: i.accounts, compatible: i.compatible })),
-      discovered: state.discovered.map(c => ({ id: discoveryId(c.path), name: c.name, path: c.path, kind: c.kind, provider: c.provider, scope: c.scope })), extensions: state.extensions
+      discovered: state.discovered.map(c => ({ id: candidateId(c), name: c.name, path: c.path, kind: c.kind, provider: c.provider, scope: c.scope })), extensions: state.extensions
     };
     for (const webview of this.surfaces.keys()) void webview.postMessage({ type: 'state', state: snapshot });
   }
